@@ -2211,6 +2211,15 @@ function paintRates() { openTab("products"); return;
   };
 }
 
+function applyRateRow(it, def) {
+  if (def.hsn != null) it.hsn = def.hsn;
+  if (def.channel === "b2c") {
+    const g = listWeightOf(def); if (g) it.packetG = g;
+    if (def.rate !== "" && def.rate != null) it.rate = def.rate;
+  } else {
+    if (def.rate !== "" && def.rate != null) it.rate = def.rate;
+  }
+}
 function updateRateLine(i) {
   const row = state.customerRates[i];
   if (!row) return;
@@ -2223,8 +2232,13 @@ function updateRateLine(i) {
   let changed = 0;
   if (typeof draft !== "undefined" && draft && (draft.channel||"b2b") === row.channel && (!draft.partyId || draft.partyId === row.partyId)) {
     (draft.items||[]).forEach(it => {
-      if (productNorm(it.name) === productNorm(row.name)) { applyProductRate(it, row.channel); changed++; }
+      if (productNorm(it.name) === productNorm(row.name)) { applyRateRow(it, row); changed++; }
     });
+  }
+  /* saved invoices of this customer dated today or later (not yet received against) pick up the new price after confirmation */
+  const savedHits = (state.taxInvoices||[]).filter(inv => (inv.channel||"b2b") === row.channel && inv.partyId === row.partyId && String(inv.date||"") >= today() && !(inv.receipts||[]).length && (inv.items||[]).some(it => productNorm(it.name) === productNorm(row.name)));
+  if (savedHits.length && confirm("Also update the price of " + row.name + " on " + savedHits.length + " saved invoice(s) dated today or later for this customer (" + savedHits.map(i => "#" + i.number).join(", ") + ")? Invoices with payments received, and older invoices, are not changed.")) {
+    savedHits.forEach(inv => (inv.items||[]).forEach(it => { if (productNorm(it.name) === productNorm(row.name)) { applyRateRow(it, row); changed++; } }));
   }
   const store = row.channel === "b2c" ? state.daysB2C : state.days;
   Object.values(store||{}).forEach(day => (day.invoices||[]).forEach(line => {
@@ -3967,6 +3981,49 @@ function paintInvoice() {
   if (party && party.id) { draft.terms = party.terms || 7; draft.due = addDays(draft.date, draft.terms); }
   if (draft.terms && !draft.due) draft.due = addDays(draft.date, draft.terms);
   document.getElementById("invForm").innerHTML = `<h2>Tax invoice <span class="hint" id="draftHint">${state.invoiceDraft?"Draft saved":"CARNE format"}</span></h2>
+    <div class="row" style="grid-template-columns:.8fr .6fr 1.6fr;align-items:end;">
+      <div><div class="lbl">1. Date</div><input id="inDate" type="date" value="${draft.date}" /></div>
+      <div><div class="lbl">Type</div><select id="inChannel"><option value="b2b" ${draft.channel!=="b2c"?"selected":""}>B2B</option><option value="b2c" ${draft.channel==="b2c"?"selected":""}>B2C</option></select></div>
+      <div><div class="lbl">2. Customer</div><select id="inParty"><option value="">Select customer</option>${partiesForBook(draft.channel||"b2b").concat(draft.partyId && !partiesForBook(draft.channel||"b2b").some(p=>p.id===draft.partyId) ? [partyOf(draft.partyId)].filter(p=>p.id) : []).map(p=>`<option value="${p.id}" ${p.id===draft.partyId?"selected":""}>${esc(p.name)}${p.enabled===false?" (disabled)":""}</option>`).join("")}</select></div>
+    </div>
+    ${draft.partyId?"":`<p class="note">Select the customer first. The other columns stay locked until then.</p>`}
+    <div class="row" style="grid-template-columns:1fr 1fr 1fr 1fr;margin-top:8px;">
+      <div><div class="lbl">Ship to / store location</div><select id="inShip"></select></div>
+      <div><div class="lbl">Invoice no.</div><input id="inNo" value="${esc(draft.number)}" /></div>
+      <div><div class="lbl">Terms (days)</div><input id="inTerms" type="number" value="${draft.terms}" readonly /></div>
+      <div><div class="lbl">P.O. number</div><input id="inPo" value="${esc(draft.po||"")}" /></div>
+    </div>
+    <div class="row" style="grid-template-columns:1fr 2fr;margin-top:8px;">
+      <div><div class="lbl">Place of supply</div><input id="inPlace" value="${esc(draft.place||"")}" /></div>
+      <div class="actions" style="align-self:end;"><button class="btn tiny" id="editParty" type="button">Edit party / email</button> <span class="hint">Add or change customers and locations from the Customers page.</span></div>
+    </div>
+    <div id="partyEdit" class="hidden">
+      <input id="pName" placeholder="Party name" />
+      <input id="pGst" placeholder="GSTIN" style="margin-top:6px" />
+      <input id="pShip" placeholder="Ship to" style="margin-top:6px" />
+      <input id="pEmail" placeholder="Customer email" style="margin-top:6px" />
+      <button class="btn tiny" id="saveParty">Save party</button>
+    </div>
+    <div class="sec">Products</div>
+    <div id="invItems"></div>
+    <button class="btn tiny" id="addItem">+ Add line</button>
+    <button class="btn tiny" id="fillRates">Fill from product rates</button>
+    <button class="btn tiny" id="addProductInv">+ Add product</button>
+    <div class="lbl" style="margin-top:8px;">Notes</div><input id="inNotes" value="${esc(draft.notes||"")}" />
+    <div class="actions">
+      <button class="btn primary" id="saveInv">Save invoice</button>
+      <button class="btn ghost" id="printInv">Print / save PDF</button>
+      <button class="btn ghost" id="emailInv">Email customer</button>
+      <button class="btn ghost" id="newInv">New invoice</button>
+      <button class="btn ghost" id="discardDraft">Discard draft</button>
+      <button class="btn ghost" id="deleteInv">Delete invoice</button>
+    <div class="sec">Invoice settings and other tools</div>
+    <div class="row" style="grid-template-columns:1fr 1fr 1fr;"><div><div class="lbl">Signature name</div><input id="inSign" value="${esc(draft.signatory||state.company.signatory||"")}" /></div></div>
+    <div class="lbl">Upload signature</div>
+    <div style="display:flex;gap:12px;align-items:center;">
+      <div class="signbox" style="margin:0;"><div class="box">${state.company.signature?`<div class="sig"><img src="${state.company.signature}" alt="Signature" /></div>`:"<div class='hint'>No signature</div>"}</div></div>
+      <div><input id="signFile" type="file" accept="image/*" /><button class="btn tiny" id="removeSign" type="button">Remove signature</button></div>
+    </div>
     <div class="sec">Company logo</div>
     <div style="display:flex;gap:12px;align-items:center;">
       <div class="logo" id="logoPreview">${(state.company.invoiceLogo||state.company.logo) ? `<img src="${state.company.invoiceLogo||state.company.logo}" alt="Logo" />` : "C"}</div>
@@ -3976,35 +4033,6 @@ function paintInvoice() {
         <div class="hint">This logo is used on every tax invoice.</div>
       </div>
     </div>
-    <div class="row" style="grid-template-columns:1fr 1fr 1fr 1fr;">
-      <div><div class="lbl">Type</div><select id="inChannel"><option value="b2b" ${draft.channel!=="b2c"?"selected":""}>B2B</option><option value="b2c" ${draft.channel==="b2c"?"selected":""}>B2C</option></select></div>
-      <div><div class="lbl">Invoice no.</div><input id="inNo" value="${esc(draft.number)}" /></div>
-      <div><div class="lbl">Date</div><input id="inDate" type="date" value="${draft.date}" /></div>
-      <div><div class="lbl">Terms (days)</div><input id="inTerms" type="number" value="${draft.terms}" readonly /></div>
-    </div>
-    <div class="lbl">Party</div><select id="inParty"><option value="">Select customer</option>${partiesForBook(draft.channel||"b2b").concat(draft.partyId && !partiesForBook(draft.channel||"b2b").some(p=>p.id===draft.partyId) ? [partyOf(draft.partyId)].filter(p=>p.id) : []).map(p=>`<option value="${p.id}" ${p.id===draft.partyId?"selected":""}>${esc(p.name)}${p.enabled===false?" (disabled)":""}</option>`).join("")}</select>
-    ${draft.partyId?"":`<p class="note">Select the customer first. The other columns stay locked until then.</p>`}
-    <div class="lbl">Ship to / store location</div>
-    <select id="inShip"></select>
-    <p class="note">Add or change customers and locations from the Customers page.</p>
-    <div class="actions"><button class="btn tiny" id="editParty">Edit party / email</button></div>
-    <div id="partyEdit" class="hidden">
-      <input id="pName" placeholder="Party name" />
-      <input id="pGst" placeholder="GSTIN" style="margin-top:6px" />
-      <input id="pShip" placeholder="Ship to" style="margin-top:6px" />
-      <input id="pEmail" placeholder="Customer email" style="margin-top:6px" />
-      <button class="btn tiny" id="saveParty">Save party</button>
-    </div>
-    <div class="row" style="grid-template-columns:1fr 1fr 1fr;margin-top:8px;">
-      <div><div class="lbl">P.O. number</div><input id="inPo" value="${esc(draft.po||"")}" /></div>
-      <div><div class="lbl">Place of supply</div><input id="inPlace" value="${esc(draft.place||"")}" /></div>
-      <div><div class="lbl">Signature name</div><input id="inSign" value="${esc(draft.signatory||state.company.signatory||"")}" /></div>
-    </div>
-    <div class="lbl">Upload signature</div>
-    <div style="display:flex;gap:12px;align-items:center;">
-      <div class="signbox" style="margin:0;"><div class="box">${state.company.signature?`<div class="sig"><img src="${state.company.signature}" alt="Signature" /></div>`:"<div class='hint'>No signature</div>"}</div></div>
-      <div><input id="signFile" type="file" accept="image/*" /><button class="btn tiny" id="removeSign" type="button">Remove signature</button></div>
-    </div>
     <div class="sec">Upload invoice copy</div>
     <div class="hint">Photograph the handwritten invoice. Read it here, check the text, then apply the lines. You can also use Handwriting OCR or NoteOCR and upload the Excel below.</div>
     <input id="invPhoto" type="file" accept="image/*" capture="environment" />
@@ -4012,25 +4040,12 @@ function paintInvoice() {
     <div class="actions"><button class="btn tiny" id="readInvPhoto" type="button">Read invoice</button></div>
     <textarea id="invPhotoText" rows="4" placeholder="Read text appears here. Correct it, then apply."></textarea>
     <div class="actions"><button class="btn tiny" id="applyInvPhoto" type="button">Apply lines to invoice</button></div>
-    <div class="sec">Products</div>
-    <div id="invItems"></div>
-    <button class="btn tiny" id="addItem">+ Add line</button>
-    <button class="btn tiny" id="fillRates">Fill from product rates</button>
-    <button class="btn tiny" id="addProductInv">+ Add product</button>
-    <div class="lbl" style="margin-top:8px;">Notes</div><input id="inNotes" value="${esc(draft.notes||"")}" />
     <div class="sec">Upload all invoices</div>
     <div class="hint">CSV or Excel. One row per product. Same invoice number is grouped into one invoice.</div>
     <input id="invUpload" type="file" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" />
     <div class="actions">
       <button class="btn ghost" id="invTemplate" type="button">Download template</button>
     </div>
-    <div class="actions">
-      <button class="btn primary" id="saveInv">Save invoice</button>
-      <button class="btn ghost" id="printInv">Print / save PDF</button>
-      <button class="btn ghost" id="emailInv">Email customer</button>
-      <button class="btn ghost" id="newInv">New invoice</button>
-      <button class="btn ghost" id="discardDraft">Discard draft</button>
-      <button class="btn ghost" id="deleteInv">Delete invoice</button>
     </div>`;
   document.getElementById("signFile").onchange = e => {
     const file = e.target.files && e.target.files[0];
@@ -4099,7 +4114,7 @@ function paintInvoice() {
   }
   fillShip();
   const locked = !draft.partyId;
-  ["inNo","inDate","inTerms","inPo","inPlace","inNotes","inSign","inShip","addItem","addProductInv","saveInv","printInv","emailInv"].forEach(id => {
+  ["inNo","inTerms","inPo","inPlace","inNotes","inSign","inShip","addItem","addProductInv","saveInv","printInv","emailInv","editParty","fillRates"].forEach(id => {
     const el = document.getElementById(id);
     if (el) el.disabled = locked;
   });
@@ -4154,7 +4169,9 @@ function paintInvoice() {
     draft.number = String(state.company.nextNo).padStart(6,"0");
     draft.signatory = state.company.signatory || "";
     if (channel === "b2c") draft.items = [{ name:"", hsn:"", packets:"", packetG:"", rate:"" }];
+    state.invoiceSearchValue = "";
     paintInvoice();
+    try { window.scrollTo(0, 0); const ps = document.getElementById("inParty"); if (ps) ps.focus(); } catch (e) {}
     toast(saved.message + " Ready for the next invoice.");
   };
   document.getElementById("deleteInv").onclick = () => { if (deleteInvoice(draft.id)) { draft = blankInvoice(); paintInvoice(); } };
@@ -5078,7 +5095,7 @@ const matchByName = (list, name) => { const k = String(name || "").trim().toLowe
 
 /* ================= Vendor slip: upload, confirm, apply ================= */
 function blankSlip() {
-  return { date: "", vendorId: "", opening: "", carcass: [{ name: "Mutton carcass", kg: "", rate: "", pay: "credit", b2c: "", mix: false }], notes: [], by: [], offal: "", exp: [], shareB2c: "", shareAuto: true, source: "" };
+  return { date: "", vendorId: "", opening: "", carcass: [{ name: "Mutton carcass", kg: "", rate: "", pay: "credit", b2c: "", mix: false }], notes: [], by: [], offal: "", exp: [], pay: [], shareB2c: "", shareAuto: true, source: "" };
 }
 function slipFromData(d) {
   const s = blankSlip(); d = d || {};
@@ -5094,6 +5111,7 @@ function slipFromData(d) {
     return { name, unit, qty: String(NUM(b.qty)), amount: String(NUM(b.amount)), b2c: "", pay: "credit", splits: [{ vendorId: vid, qty: String(NUM(b.qty)), amount: String(NUM(b.amount)), auto: true }] };
   });
   s.offal = d.offal != null && NUM(d.offal) ? String(NUM(d.offal)) : "";
+  s.pay = (d.payments || []).filter(p => p && NUM(p.amount)).map(p => { const pv = matchByName(state.vendors, p.vendor); return { vendorId: pv ? pv.id : "", amount: String(NUM(p.amount)), note: String(p.note || "").trim() }; });
   const cats = state.expenseCats || {};
   s.exp = (d.expenses || []).filter(e => NUM(e.amount)).map(e => ({ name: String(e.name || "").trim(), amount: String(NUM(e.amount)), cat: cats[String(e.name || "").trim().toLowerCase()] || "" }));
   return s;
@@ -5125,6 +5143,7 @@ function slipErrors(s) {
     if (Math.abs(a - NUM(b.amount)) > 0.5) e.push(b.name + ": vendor amounts add up to ₹" + a + " but the slip says ₹" + NUM(b.amount) + ".");
     if (b.splits.some(x => (NUM(x.qty) || NUM(x.amount)) && !x.vendorId)) e.push("Choose the vendor for every " + b.name + " row.");
   });
+  (s.pay || []).forEach(p => { if (NUM(p.amount) && !(p.vendorId || s.vendorId)) e.push("Choose the vendor for the payment of ₹" + NUM(p.amount) + "."); });
   s.exp.forEach(x => { if (NUM(x.amount) && !x.cat) e.push("Choose a category for " + (x.name || "expense") + ".") });
   return e;
 }
@@ -5199,6 +5218,9 @@ function applySlip(s) {
       else { d.other = String(r2(n(d.other) + a)); add(ch, "other", a); }
     });
   });
+  /* 4. payments to vendors: replaced when the same slip date is applied again */
+  state.vendorTxns = (state.vendorTxns || []).filter(t => t.slipDate !== date);
+  (s.pay || []).filter(p => NUM(p.amount)).forEach(p => state.vendorTxns.push({ id: uid(), vendorId: p.vendorId || s.vendorId, date, type: "payment", amount: NUM(p.amount), note: (p.note ? p.note + " · " : "") + "from slip", auto: false, slipDate: date }));
   state.expenseCats = state.expenseCats || {}; s.exp.forEach(x => { if (x.name && x.cat) state.expenseCats[x.name.toLowerCase()] = x.cat; });
   ["b2b", "b2c"].forEach(ch => { applyByproductSellRates(Object.assign(days[ch], { channel: ch, date })); });
   if (form.date === date) { const ch = form.channel || "b2b"; const day = dayFor(date, ch); form.purchases = (day.purchases || []).map(x => ({ ...x })); try { fillForm(); } catch (e) {} }
@@ -5267,9 +5289,16 @@ function paintUpload() {
         <div><div class="lbl">Category</div><select data-k="cat" style="${x.cat ? "" : "border-color:#8b1e3f;"}"><option value="">Choose…</option>${EXP_CATS.map(c => `<option ${x.cat === c ? "selected" : ""}>${c}</option>`).join("")}</select></div>
         <button class="btn tiny" data-rmexp="${i}" type="button">✕</button></div>`).join("")}
       <div class="actions"><button class="btn tiny" id="slipAddExp" type="button">+ Add expense</button></div>
+      <div class="sec">5. Payment to vendor <span class="hint">If the slip shows money paid to a vendor, it is recorded in Vendors on ${esc(s.date || "the slip date")}</span></div>
+      ${(s.pay || []).map((p, i) => `<div class="row" data-p="${i}" style="grid-template-columns:1.4fr .8fr 1.4fr auto;align-items:end;margin-top:4px;">
+        <div><div class="lbl">Paid to</div><select data-k="vendorId">${vend(p.vendorId || s.vendorId)}</select></div>
+        <div><div class="lbl">Amount</div><input data-k="amount" type="number" step="any" value="${esc(p.amount)}" /></div>
+        <div><div class="lbl">Note</div><input data-k="note" value="${esc(p.note)}" placeholder="e.g. cash paid" /></div>
+        <button class="btn tiny" data-rmpay="${i}" type="button">✕</button></div>`).join("") || `<p class="note">No payment on this slip.</p>`}
+      <div class="actions"><button class="btn tiny" id="slipAddPay" type="button">+ Add payment</button></div>
       ${errs.length ? `<div class="banner" style="margin-top:10px;">${errs.map(esc).join("<br>")}</div>` : ""}
       <div class="actions sticky-actions"><button class="btn primary" id="slipApply" type="button">Apply to B2B and B2C</button><button class="btn ghost" id="slipCancel" type="button">Discard</button></div>
-      <p class="note">Apply writes the carcass and by-product purchases, offal and expenses into the B2B and B2C days for ${esc(s.date || "the date")}. Applying again for the same slip updates the same lines and never duplicates them. Credit purchases are added to each vendor's dues.</p>`;
+      <p class="note">Apply writes the carcass and by-product purchases, offal, expenses and vendor payments into the B2B and B2C days for ${esc(s.date || "the date")}. Applying again for the same slip updates the same lines and never duplicates them. Credit purchases are added to each vendor's dues.</p>`;
   }
   box.innerHTML = h;
   document.getElementById("slipRead").onclick = async () => {
@@ -5288,11 +5317,14 @@ function paintUpload() {
     box.querySelectorAll("[data-c]").forEach(row => { const c = s.carcass[Number(row.dataset.c)]; row.querySelectorAll("[data-k]").forEach(el => { c[el.dataset.k] = el.type === "checkbox" ? el.checked : el.value; }); });
     box.querySelectorAll("[data-b]").forEach(row => { const b = s.by[Number(row.dataset.b)]; Array.from(row.children).slice(0, 1).forEach(top => top.querySelectorAll("[data-k]").forEach(el => { const old = b[el.dataset.k]; b[el.dataset.k] = el.value; if ((el.dataset.k === "qty" || el.dataset.k === "amount") && old !== el.value && b.splits.length === 1 && b.splits[0].auto) b.splits[0][el.dataset.k] = el.value; })); });
     box.querySelectorAll("[data-sp]").forEach(row => { const [i, j] = row.dataset.sp.split("|").map(Number), x = s.by[i].splits[j]; row.querySelectorAll("[data-k]").forEach(el => { if (x[el.dataset.k] !== el.value) { x[el.dataset.k] = el.value; if (el.dataset.k !== "vendorId") x.auto = false; } }); });
+    box.querySelectorAll("[data-p]").forEach(row => { const x = s.pay[Number(row.dataset.p)]; row.querySelectorAll("[data-k]").forEach(el => { x[el.dataset.k] = el.value; }); });
     box.querySelectorAll("[data-e]").forEach(row => { const x = s.exp[Number(row.dataset.e)]; row.querySelectorAll("[data-k]").forEach(el => { x[el.dataset.k] = el.value; }); });
   };
-  box.querySelectorAll("[data-s], [data-c] [data-k], [data-b] [data-k], [data-sp] [data-k], [data-e] [data-k]").forEach(el => el.onchange = () => { pullS(); if (el.dataset.k === "name") { const row = el.closest("[data-b]"); if (row && !el.closest("[data-sp]")) { const b = s.by[Number(row.dataset.b)]; b.name = canonProduct(b.name); b.unit = unitOf(b.name); } } paintUpload(); });
+  box.querySelectorAll("[data-s], [data-c] [data-k], [data-b] [data-k], [data-sp] [data-k], [data-e] [data-k], [data-p] [data-k]").forEach(el => el.onchange = () => { pullS(); if (el.dataset.k === "name") { const row = el.closest("[data-b]"); if (row && !el.closest("[data-sp]")) { const b = s.by[Number(row.dataset.b)]; b.name = canonProduct(b.name); b.unit = unitOf(b.name); } } paintUpload(); });
   document.getElementById("slipAddCarcass").onclick = () => { pullS(); const last = s.carcass[s.carcass.length - 1] || {}; s.carcass.push({ name: "Mutton carcass_G2", kg: "", rate: "", pay: last.pay || "credit", b2c: "", mix: !!last.mix }); paintUpload(); };
   document.getElementById("slipAddBy").onclick = () => { pullS(); s.by.push({ name: "", unit: "kg", qty: "", amount: "", b2c: "", pay: "credit", splits: [{ vendorId: "", qty: "", amount: "", auto: true }] }); paintUpload(); };
+  document.getElementById("slipAddPay").onclick = () => { pullS(); s.pay = s.pay || []; s.pay.push({ vendorId: s.vendorId || "", amount: "", note: "" }); paintUpload(); };
+  box.querySelectorAll("[data-rmpay]").forEach(b => b.onclick = () => { pullS(); s.pay.splice(Number(b.dataset.rmpay), 1); paintUpload(); });
   document.getElementById("slipAddExp").onclick = () => { pullS(); s.exp.push({ name: "", amount: "", cat: "" }); paintUpload(); };
   box.querySelectorAll("[data-rmby]").forEach(b => b.onclick = () => { pullS(); s.by.splice(Number(b.dataset.rmby), 1); paintUpload(); });
   box.querySelectorAll("[data-addsp]").forEach(b => b.onclick = () => { pullS(); const bb = s.by[Number(b.dataset.addsp)]; bb.splits.forEach(x => { x.auto = false; }); bb.splits.push({ vendorId: "", qty: "", amount: "", auto: false }); paintUpload(); });

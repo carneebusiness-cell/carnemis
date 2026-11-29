@@ -73,6 +73,7 @@
   .sticky-actions { position:sticky; bottom:10px; background:#fffdf9; border:1px solid var(--line); border-radius:14px; padding:10px; box-shadow:var(--shadow); }
   main { max-width:1180px; margin:0 auto; padding:22px 22px 70px; }
   .layout { display:grid; grid-template-columns:1.15fr .85fr; gap:18px; align-items:start; }
+  .pagetitle { max-width:1100px; margin:10px auto 0; padding:0 4px; font-size:13px; color:var(--muted,#6b5b5b); } .pagetitle b { color:var(--ink,#2b1a1a); font-size:17px; font-family:inherit; }
   .card { background:var(--card); border:1px solid var(--line); border-radius:var(--radius); box-shadow:var(--shadow); padding:16px; }
   .card h2 { font-family:Fraunces,serif; font-size:18px; margin:0 0 12px; display:flex; justify-content:space-between; align-items:baseline; gap:8px; }
   .hint { color:var(--muted); font-size:12px; font-weight:500; }
@@ -225,7 +226,7 @@
 <header class="app">
   <div class="brand"><div class="mark" id="brandMark">C</div><div><h1>CARNE Trade Book</h1><div class="sub">Purchases · vendor dues · invoices · receipts · P&L</div><div class="who" id="who"></div></div><button class="btn tiny" id="menuBtn" type="button">Menu</button></div>
   <div class="nav" id="mainNav">
-    <div class="dd" data-dd="trading"><button class="ddbtn" type="button" data-dd="trading">Daily Trading ▾</button><div class="ddmenu"><button data-tab="upload" onclick="window.openTab&&openTab('upload')">Upload</button><button data-tab="orders" onclick="window.openTab&&openTab('orders')">Orders</button><button data-tab="inventory" onclick="window.openTab&&openTab('inventory')">Inventory</button><button data-tab="products" onclick="window.openTab&&openTab('products')">Products</button><button data-tab="rates" onclick="window.openTab&&openTab('rates')">Product rates</button></div></div>
+    <div class="dd" data-dd="trading"><button class="ddbtn" type="button" data-dd="trading">Daily Trading ▾</button><div class="ddmenu"><button data-tab="upload" onclick="window.openTab&&openTab('upload')">Upload</button><button data-tab="orders" onclick="window.openTab&&openTab('orders')">Orders</button><button data-tab="inventory" onclick="window.openTab&&openTab('inventory')">Inventory</button><button data-tab="products" onclick="window.openTab&&openTab('products')">Products &amp; rates</button></div></div>
     <div class="dd" data-dd="sales"><button class="ddbtn" type="button" data-dd="sales">Sales &amp; Customers ▾</button><div class="ddmenu"><button data-tab="invoice" onclick="window.openTab&&openTab('invoice')">New invoice</button><button data-tab="invoicelist" onclick="window.openTab&&openTab('invoicelist')">All invoices</button><button data-tab="customers" onclick="window.openTab&&openTab('customers')">Customers</button><button data-tab="dues" onclick="window.openTab&&openTab('dues')">Customer dues</button></div></div>
     <div class="dd" data-dd="money"><button class="ddbtn" type="button" data-dd="money">Purchases &amp; Money ▾</button><div class="ddmenu"><button data-tab="vendors" onclick="window.openTab&&openTab('vendors')">Vendors</button><button data-tab="cash" onclick="window.openTab&&openTab('cash')">Cash</button></div></div>
     <div class="dd" data-dd="reports"><button class="ddbtn" type="button" data-dd="reports">Reports ▾</button><div class="ddmenu"><button data-tab="summary" onclick="window.openTab&&openTab('summary')">Summary</button><button data-tab="report" onclick="window.openTab&&openTab('report')">Reports</button><button data-tab="customer" onclick="window.openTab&&openTab('customer')">Customer P&amp;L</button><button data-tab="history" onclick="window.openTab&&openTab('history')">History</button></div></div>
@@ -234,6 +235,7 @@
   </div>
 </header>
 <main>
+  <div id="pageTitle" class="pagetitle" aria-live="polite"></div>
   <section id="entry" class="layout" style="grid-template-columns:1fr;">
     <div class="card">
       <div class="guide" id="guide"><div><b>Daily steps.</b> Pick the date, enter purchases with a vendor, add customer dispatch, then Save this day. Use New invoice only when you need a tax invoice.</div><button class="btn tiny" id="hideGuide" type="button">Hide</button></div>
@@ -1599,6 +1601,14 @@ function partiesForBook(channel) {
 }
 function ensureCustomerRates() {
   if (!state.customerRates) state.customerRates = [];
+  state.customerRates.forEach(r => {
+    if (r && r.channel === "b2c" && n(r.packetPrice)) {
+      const g = listWeightOf(r) || 350, rate = Math.round(n(r.packetPrice) * 1000 / g * 1000) / 1000;
+      if (!n(r.listG)) r.listG = g;
+      if (n(r.packetG) !== g) r.packetG = g;
+      if (Math.abs(n(r.rate) - rate) > 0.0005) r.rate = rate;
+    }
+  });
 }
 function customerRateRows(partyId, channel) {
   ensureCustomerRates();
@@ -1614,18 +1624,23 @@ function rateForProduct(partyId, name, channel) {
   const partyName = productNorm(party.name||"");
   const norm = productNorm(name||"");
   const key = productKey(name);
-  const words = productWords(name);
   const sameParty = r => {
     const rn = productNorm(partyOf(r.partyId).name||"");
     return r.partyId===partyId || (partyName && rn && (rn===partyName || rn.includes(partyName.slice(0,8)) || partyName.includes(rn.slice(0,8))));
   };
-  const sameProduct = r => {
-    const pn = productNorm(r.name||"");
-    const rw = productWords(r.name);
-    return pn===norm || (key && productKey(r.name)===key) || (norm && pn && (pn.includes(norm) || norm.includes(pn))) || (words.length && rw.length && words.some(w => rw.includes(w)));
-  };
-  const rows = (state.customerRates||[]).filter(r => r.channel===channel && sameProduct(r));
-  return rows.find(sameParty) || rows[0] || null;
+  const rows = (state.customerRates||[]).filter(r => r.channel===channel);
+  /* strict order: the exact product name first, then the same by-product family (liver, paya, brain, boneless), then one name containing the other. Weights such as 200g or words such as curry cut never link two different products. */
+  const tiers = [
+    r => productNorm(r.name) === norm,
+    r => key && productKey(r.name) === key,
+    r => { const pn = productNorm(r.name); return norm && pn && (pn.includes(norm) || norm.includes(pn)); }
+  ];
+  for (let t = 0; t < tiers.length; t++) {
+    const m = rows.filter(tiers[t]); if (!m.length) continue;
+    const mine = m.find(sameParty); if (mine) return mine;
+    if (t === 0) return m[0];
+  }
+  return null;
 }
 function listWeightOf(r) {
   if (!r) return 0;
@@ -2108,7 +2123,7 @@ function paintProducts() {
       row.modified = new Date().toISOString().slice(0,10);
       ratesDirty.add(row);
       if (row.channel === "b2c") {
-        const g = n(row.listG) || 350;
+        const g = listWeightOf(row) || 350;
         row.packetG = g;
         if (n(row.packetPrice)) row.rate = Math.round(n(row.packetPrice) * 1000 / g * 1000) / 1000;
       }
@@ -2203,7 +2218,7 @@ function paintRates() { openTab("products"); return;
       row[el.dataset.k] = el.value;
       row.modified = new Date().toISOString().slice(0,10);
       if (row.channel === "b2c") {
-        const g = n(row.listG) || 350;
+        const g = listWeightOf(row) || 350;
         row.packetG = g;
         if (n(row.packetPrice)) row.rate = Math.round(n(row.packetPrice) * 1000 / g * 1000) / 1000;
       }
@@ -2260,7 +2275,7 @@ function applyRateChanges(rows) {
   rows.forEach(row => {
     if (!row) return;
     if (row.channel === "b2c") {
-      const g = n(row.listG) || 350; row.packetG = g;
+      const g = listWeightOf(row) || 350; row.packetG = g;
       if (n(row.packetPrice)) row.rate = Math.round(n(row.packetPrice) * 1000 / g * 1000) / 1000;
     }
     row.modified = todayStr;
@@ -4210,7 +4225,7 @@ function paintInvoice() {
     if (draft.channel==="b2c") row.append(name,hsn,packets,packetG,rate,del);
     else row.append(name,hsn,qty,unit,rate,del);
     box.appendChild(row);
-    if (draft.channel==="b2c") { const pkt = n(it.packetG) ? n(it.rate)*n(it.packetG)/1000 : 0; const info=document.createElement("div"); info.className="hint"; info.textContent=num(it.packets)+" pkt × "+num(it.packetG)+" g · "+money(pkt)+" per packet · "+money(n(it.packets)*pkt); box.appendChild(info); }
+    if (draft.channel==="b2c") { const pkt = n(it.packetG) ? n(it.rate)*n(it.packetG)/1000 : 0; const info=document.createElement("div"); info.className="hint"; const upd = () => { const pk = n(it.packetG) ? n(it.rate)*n(it.packetG)/1000 : 0; info.textContent=num(it.packets)+" pkt × "+num(it.packetG)+" g · "+money(pk)+" per packet · "+money(n(it.packets)*pk); }; upd(); [packets, packetG, rate].forEach(el => el.addEventListener("input", upd)); box.appendChild(info); }
   });
   applyItemSearch();
   document.getElementById("addItem").onclick = () => {
@@ -5805,6 +5820,7 @@ window.openTab = function (tab) {
     ["entry","summary","report","orders","vendors","dues","customers","invoice","invoicelist","customer","history","cash","rates","products","users","company","inventory"].forEach(id => { const el = document.getElementById(id); if (el) el.classList.add("hidden"); });
     if (tab === "b2b" || tab === "b2c" || tab === "upload") { const ch = tab === "upload" ? (state.uploadChannel === "b2c" ? "b2c" : "b2b") : tab; state.uploadChannel = ch; switchChannel(ch); document.getElementById("entry").classList.remove("hidden"); if (typeof paintUpload === "function") paintUpload(); }
     else { const page = document.getElementById(tab); if (page) page.classList.remove("hidden"); }
+    try { const nb = document.querySelector('.nav button[data-tab="' + navTab + '"]'), grp = nb && nb.closest(".dd") && nb.closest(".dd").querySelector(".ddbtn"), pt = document.getElementById("pageTitle"); if (pt && nb) { const u = (typeof currentUser === "function" && currentUser()) || {}; pt.innerHTML = (grp ? esc(grp.textContent.replace("▾", "").trim()) + " › " : "") + "<b>" + esc(nb.textContent.trim()) + "</b>" + (tab === "b2b" || tab === "b2c" ? " · " + tab.toUpperCase() : ""); } } catch (e) {}
     const b = { dataset: { tab } };
     if (b.dataset.tab==="summary") paintSummary();
     if (b.dataset.tab==="orders") paintOrders();

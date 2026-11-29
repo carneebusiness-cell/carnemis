@@ -1481,12 +1481,40 @@ function partyFromCustomer(name) {
   if (!key) return null;
   return state.parties.find(p => key.includes(p.name.toLowerCase().slice(0, 6)) || p.name.toLowerCase().includes(key.slice(0, 6)));
 }
+/* ---- Outlet names: one official name per branch, other spellings kept as aliases ---- */
+const OUTLET_NOISE = new Set(["dc","store","outlet","branch","mart","the","hyper","market","super","supermarket","warehouse","depot","godown","center","centre","pvt","ltd","limited","private","and","co","retail","stores"]);
+function lev(a, b) { const m = a.length, n2 = b.length; if (!m) return n2; if (!n2) return m; let p = Array.from({ length: n2 + 1 }, (_, j) => j); for (let i = 1; i <= m; i++) { const c = [i]; for (let j = 1; j <= n2; j++) c[j] = Math.min(p[j] + 1, c[j - 1] + 1, p[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)); p = c; } return p[n2]; }
+function outletTokens(party, text) {
+  const own = new Set(String((party && party.name) || "").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean));
+  return String(text || "").toLowerCase().split(/[^a-z0-9]+/).filter(t => t.length >= 3 && !OUTLET_NOISE.has(t) && !own.has(t));
+}
+function tokSim(a, b) { if (a === b) return true; const m = Math.min(a.length, b.length); return (m >= 5 && lev(a, b) <= 1) || (m >= 8 && lev(a, b) <= 2); }
+function outletsAlike(party, a, b) {
+  const A = outletTokens(party, a), B = outletTokens(party, b); if (!A.length || !B.length) return String(a).trim().toLowerCase() === String(b).trim().toLowerCase();
+  const [S, L] = A.length <= B.length ? [A, B] : [B, A];
+  return S.every(t => L.some(u => tokSim(t, u)));
+}
+function resolveOutlet(party, text) {
+  const t = String(text || "").trim(); if (!t || !party) return "";
+  const locs = party.locations || [], k = t.toLowerCase();
+  const exact = locs.find(l => String(l).toLowerCase() === k); if (exact) return exact;
+  const al = party.aliases && party.aliases[k]; if (al && locs.some(l => l === al)) return al;
+  const sim = locs.filter(l => outletsAlike(party, l, t)); return sim.length === 1 ? sim[0] : (sim.length ? sim[0] : "");
+}
+function learnAlias(party, text, official) {
+  const t = String(text || "").trim(); if (!party || !t || !official || t.toLowerCase() === String(official).toLowerCase()) return;
+  party.aliases = party.aliases || {}; party.aliases[t.toLowerCase()] = official;
+}
+/* returns the official name that should be used for this text; adds a new outlet only when nothing similar exists */
 function addPartyLocation(party, loc) {
   loc = String(loc || "").trim();
-  if (!party || !loc) return;
+  if (!party || !loc) return loc;
   ensureLocations(party);
-  if (!party.locations.includes(loc)) party.locations.push(loc);
+  const r = resolveOutlet(party, loc);
+  if (r) { learnAlias(party, loc, r); return r; }
+  party.locations.push(loc);
   if (!party.ship) party.ship = loc;
+  return loc;
 }
 function partyOf(id) { return state.parties.find(p => p.id===id) || { name:"", gstin:"", ship:"", terms:7 }; }
 function invTotal(inv) { return (inv.items||[]).reduce((s,i) => s+itemAmount(i), 0); }
@@ -1892,7 +1920,7 @@ function applyInvoicePhoto() {
   }
   if (party) {
     draft.partyId = party.id;
-    if (ship) addPartyLocation(party, ship);
+    if (ship) { draft.ship = addPartyLocation(party, ship); }
     filled.push("customer");
   }
   const items = readLines(raw).map(parts => {
@@ -2437,7 +2465,7 @@ function renderInvoices() {
     [name,loc,w,r,packets,packetG].forEach(el => { el.disabled = !manual || !item.editing; });
     name.addEventListener("input", () => { item.name = name.value; paint(); });
     loc.addEventListener("input", () => { item.location = loc.value; });
-    loc.addEventListener("change", () => { item.location = loc.value; addPartyLocation(partyFromCustomer(item.name), loc.value); persist(); paint(); });
+    loc.addEventListener("change", () => { item.location = loc.value; const off = addPartyLocation(partyFromCustomer(item.name), loc.value); if (off) item.location = off; persist(); paint(); });
     packets.addEventListener("input", () => { item.packets = packets.value; item.weight = packetKg(item.packets, item.packetG); paint(); });
     packetG.addEventListener("input", () => { item.packetG = packetG.value; item.weight = packetKg(item.packets, item.packetG); paint(); });
     w.addEventListener("input", () => { item.weight = w.value; paint(); });
@@ -3476,7 +3504,7 @@ async function importInvoiceFile(file) {
       const party = partyByName(g.party, g.gstin, g.ship, g.email);
       if (!party.books) party.books = [];
       if (!party.books.includes(g.channel)) party.books.push(g.channel);
-      if (g.ship) addPartyLocation(party, g.ship);
+      if (g.ship) g.ship = addPartyLocation(party, g.ship);
       if (g.channel === "b2c") g.items.forEach(it => { const gms = packetGFromRates(party.id, it.name); if (gms) it.packetG = gms; });
       const inv = { id: uid(), number: g.number, date: g.date, terms: 7, due: addDays(g.date, 7), partyId: party.id, ship: g.ship || party.ship || "—", po: g.po || "—", place: g.place || state.company.place || "Telangana (36)", signatory: state.company.signatory || "Authorised signatory", channel: g.channel, items: g.items, notes: g.notes, receipts: [] };
       const saved = saveInvoice(inv);
@@ -3765,6 +3793,64 @@ function mergeCustomers(keepId, dropId) {
   state.parties = state.parties.filter(p => p.id!==dropId);
   return true;
 }
+function outletUsage(partyId) {
+  const p = partyOf(partyId), use = {}; const add = (name, key) => { name = String(name || "").trim(); if (!name || name === "—") return; const u = use[name] || (use[name] = { name, orders: 0, invoices: 0, lines: 0, official: false }); u[key]++; };
+  (p.locations || []).forEach(l => { const u = use[l] || (use[l] = { name: l, orders: 0, invoices: 0, lines: 0 }); u.official = true; });
+  (state.orders || []).filter(o => o.partyId === partyId).forEach(o => add(o.outlet, "orders"));
+  (state.taxInvoices || []).filter(i => i.partyId === partyId).forEach(i => add(i.ship, "invoices"));
+  return Object.values(use);
+}
+function outletClusters(partyId) {
+  const p = partyOf(partyId), list = outletUsage(partyId), groups = [];
+  list.forEach(u => { const g = groups.find(g => g.some(x => outletsAlike(p, x.name, u.name))); if (g) g.push(u); else groups.push([u]); });
+  return groups;
+}
+function mergeOutlets(partyId, keep, drops) {
+  const p = state.parties.find(x => x.id === partyId); if (!p) return false;
+  const dropSet = new Set(drops.map(x => x.toLowerCase()).filter(x => x !== keep.toLowerCase()));
+  if (!dropSet.size) return false;
+  const undo = { at: new Date().toISOString(), partyId, keep, drops: Array.from(dropSet), locations: (p.locations || []).slice(), aliases: Object.assign({}, p.aliases || {}), ship: p.ship || "", orders: [], invoices: [], lines: [] };
+  const hit = v => dropSet.has(String(v || "").trim().toLowerCase());
+  (state.orders || []).forEach(o => { if (o.partyId === partyId && hit(o.outlet)) { undo.orders.push({ id: o.id, outlet: o.outlet, poNo: o.poNo }); const old = o.outlet; o.outlet = keep; if (o.poNo && String(o.poNo).endsWith("-" + old)) o.poNo = String(o.poNo).slice(0, -old.length) + keep; } });
+  const ids = new Set();
+  (state.taxInvoices || []).forEach(i => { if (i.partyId === partyId && hit(i.ship)) { undo.invoices.push({ id: i.id, ship: i.ship }); i.ship = keep; ids.add(i.id); } });
+  [["b2b", state.days], ["b2c", state.daysB2C]].forEach(([st, store]) => Object.values(store || {}).forEach(day => (day.invoices || []).forEach((line, idx) => {
+    const mine = (line.sourceInvoice && ids.has(line.sourceInvoice)) || (!line.sourceInvoice && (partyFromCustomer(line.name) || {}).id === partyId);
+    if (mine && hit(line.location)) { undo.lines.push({ st, date: day.date, idx, location: line.location }); line.location = keep; }
+  })));
+  p.locations = (p.locations || []).filter(l => !hit(l)); if (!p.locations.some(l => l.toLowerCase() === keep.toLowerCase())) p.locations.unshift(keep);
+  if (hit(p.ship)) p.ship = keep;
+  p.aliases = p.aliases || {}; undo.drops.forEach(d => { const orig = undo.locations.concat(undo.orders.map(x => x.outlet), undo.invoices.map(x => x.ship), undo.lines.map(x => x.location)).find(x => String(x).toLowerCase() === d) || d; p.aliases[d] = keep; });
+  Object.keys(p.aliases).forEach(k => { if (hit(p.aliases[k])) p.aliases[k] = keep; });
+  state.outletUndo = undo; persist();
+  return { orders: undo.orders.length, invoices: undo.invoices.length, lines: undo.lines.length };
+}
+function undoOutletMerge() {
+  const u = state.outletUndo; if (!u) return false; const p = state.parties.find(x => x.id === u.partyId);
+  if (p) { p.locations = u.locations; p.aliases = u.aliases; p.ship = u.ship; }
+  u.orders.forEach(x => { const o = (state.orders || []).find(y => y.id === x.id); if (o) { o.outlet = x.outlet; o.poNo = x.poNo; } });
+  u.invoices.forEach(x => { const i = (state.taxInvoices || []).find(y => y.id === x.id); if (i) i.ship = x.ship; });
+  u.lines.forEach(x => { const day = ((x.st === "b2c" ? state.daysB2C : state.days) || {})[x.date]; const line = day && (day.invoices || [])[x.idx]; if (line) line.location = x.location; });
+  state.outletUndo = null; persist(); return true;
+}
+function paintOutletMerge() {
+  const box = document.getElementById("moBody"); if (!box) return;
+  const pid = document.getElementById("moCust").value; if (!pid) { box.innerHTML = ""; return; }
+  const groups = outletClusters(pid), all = outletUsage(pid), cnt = u => [u.orders ? u.orders + " order(s)" : "", u.invoices ? u.invoices + " invoice(s)" : ""].filter(Boolean).join(", ") || "no records";
+  const dup = groups.filter(g => g.length > 1);
+  box.innerHTML = (dup.length ? dup.map((g, gi) => { const best = g.slice().sort((a, b) => (b.official - a.official) || ((b.orders + b.invoices) - (a.orders + a.invoices)))[0];
+    return `<div style="border:1px solid var(--line);border-radius:10px;padding:8px;margin-top:8px;"><div class="hint">Looks like the same outlet. Choose the official name to keep:</div>${g.map(u => `<label style="display:flex;gap:8px;align-items:center;margin:4px 0;"><input type="radio" name="moKeep${gi}" value="${esc(u.name)}" style="width:auto" ${u === best ? "checked" : ""} /> <b>${esc(u.name)}</b> <span class="hint">${esc(cnt(u))}${u.official ? " · in outlet list" : ""}</span></label>`).join("")}<div class="actions"><button class="btn primary" data-mogroup="${gi}" type="button">Merge these ${g.length} into the chosen name</button></div></div>`; }).join("") : `<p class="note">No look-alike outlets found for this customer. Outlets: ${esc(all.map(u => u.name).join(", ") || "none")}.</p>`) +
+    (all.length > 1 ? `<div class="sec" style="font-size:14px;">Merge two outlets by hand</div><div class="row" style="grid-template-columns:1fr 1fr auto;align-items:end;"><div><div class="lbl">Keep this name</div><select id="moKeepSel">${all.map(u => `<option>${esc(u.name)}</option>`).join("")}</select></div><div><div class="lbl">Merge this name into it</div><select id="moDropSel">${all.map(u => `<option>${esc(u.name)}</option>`).join("")}</select></div><div><button class="btn primary" id="moManual" type="button">Merge</button></div></div>` : "");
+  const run = (keep, drops) => {
+    const p = partyOf(pid), usage = outletUsage(pid), sel = usage.filter(u => drops.some(d => d.toLowerCase() === u.name.toLowerCase()));
+    const o = sel.reduce((a, u) => a + u.orders, 0), i = sel.reduce((a, u) => a + u.invoices, 0);
+    if (!confirm("Merge " + drops.join(", ") + " into \"" + keep + "\" for " + p.name + "?\n\n" + o + " order(s) and " + i + " invoice(s) will show \"" + keep + "\". Amounts and quantities do not change. You can undo this right after.")) return;
+    const r = mergeOutlets(pid, keep, drops); if (!r) { alert("Nothing to merge."); return; }
+    toast("Merged into " + keep + ": " + r.orders + " order(s), " + r.invoices + " invoice(s), " + r.lines + " day line(s) renamed."); paintCustomers(); document.getElementById("moCust").value = pid; paintOutletMerge();
+  };
+  box.querySelectorAll("[data-mogroup]").forEach(b => b.onclick = () => { const gi = Number(b.dataset.mogroup), g = dup[gi], keep = (box.querySelector(`input[name=moKeep${gi}]:checked`) || {}).value; run(keep, g.map(u => u.name).filter(x => x !== keep)); });
+  const mm = document.getElementById("moManual"); if (mm) mm.onclick = () => { const k = document.getElementById("moKeepSel").value, d = document.getElementById("moDropSel").value; if (!k || !d || k === d) { alert("Choose two different outlets."); return; } run(k, [d]); };
+}
 function paintCustomers() {
   (state.parties||[]).forEach(ensureParty);
   const opts = state.parties.map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join("");
@@ -3784,7 +3870,8 @@ function paintCustomers() {
     </div>
     <div class="lbl">Email (invoices are sent here; separate several with commas)</div><input id="custEmail" type="text" placeholder="accounts@customer.com" />
     <div class="lbl">Address</div><textarea id="custAddress" rows="2"></textarea>
-    <div class="lbl">Outlets / branches (locations), one per line</div><textarea id="custLocs" rows="3" placeholder="Kondapur&#10;Gachibowli"></textarea>
+    <div class="lbl">Outlets / branches (locations), one official name per line</div><textarea id="custLocs" rows="3" placeholder="Kondapur&#10;Gachibowli"></textarea>
+    <div class="lbl">Other names for an outlet (optional), one per line as: other name = official name</div><textarea id="custAliases" rows="2" placeholder="Kodapur = Kondapur&#10;Trent Kondapur = Kondapur"></textarea>
     <div class="row" style="grid-template-columns:1fr 1fr 1fr;">
       <div><div class="lbl">Date of inclusion</div><input id="custAdded" type="date" /></div>
       <div><div class="lbl">B2B</div><input id="custB2B" type="checkbox" checked /></div>
@@ -3796,7 +3883,11 @@ function paintCustomers() {
       <div><div class="lbl">Keep this name</div><select id="mergeKeep"><option value="">Select</option>${opts}</select></div>
       <div><div class="lbl">Merge this name into it</div><select id="mergeDrop"><option value="">Select</option>${opts}</select></div>
       <div><div class="lbl">&nbsp;</div><button class="btn primary" id="doMerge">Merge</button></div>
-    </div>`;
+    </div>
+    <div class="sec">Merge duplicate outlets</div>
+    <p class="note">Choose a customer. Outlets that look like the same place are grouped. Merging renames the outlet on that customer's orders, invoices and day lines, keeps the old spellings as other names, and can be undone.</p>
+    <div class="row" style="grid-template-columns:1fr auto;align-items:end;"><div><div class="lbl">Customer</div><select id="moCust"><option value="">Select customer</option>${opts}</select></div><div>${state.outletUndo ? `<button class="btn ghost" id="moUndo" type="button">Undo last merge (${esc(state.outletUndo.keep)})</button>` : ""}</div></div>
+    <div id="moBody"></div>`;
   document.getElementById("saveCust").onclick = () => {
     const name = document.getElementById("custName").value.trim();
     if (!name) { alert("Enter the customer name."); return; }
@@ -3814,8 +3905,19 @@ function paintCustomers() {
     p.address = document.getElementById("custAddress").value.trim();
     p.addedOn = document.getElementById("custAdded").value || today();
     p.books = books.length ? books : ["b2b"];
-    p.locations = locs;
-    p.ship = locs[0] || p.ship || "";
+    const base = (p.locations || []).slice(), result = [];
+    for (const loc of locs) {
+      if (result.some(x => x.toLowerCase() === loc.toLowerCase())) continue;
+      const probe = { name, locations: base.concat(result), aliases: p.aliases || {} }, hit = base.some(x => x.toLowerCase() === loc.toLowerCase()) ? loc : resolveOutlet(probe, loc);
+      if (hit && hit.toLowerCase() !== loc.toLowerCase()) {
+        if (confirm("\"" + loc + "\" looks like the existing outlet \"" + hit + "\".\n\nOK = use \"" + hit + "\" and remember \"" + loc + "\" as another name for it.\nCancel = add \"" + loc + "\" as a separate outlet.")) { learnAlias(p, loc, hit); if (!result.includes(hit)) result.push(hit); continue; }
+      }
+      result.push(loc);
+    }
+    p.locations = result;
+    p.ship = (result.includes(p.ship) ? p.ship : result[0]) || "";
+    const typedAliases = document.getElementById("custAliases").value.split(/\n+/).map(x => x.trim()).filter(Boolean); p.aliases = {};
+    typedAliases.forEach(line => { const [a, o] = line.split("=").map(x => (x || "").trim()); const off = result.find(x => x.toLowerCase() === (o || "").toLowerCase()); if (a && off) p.aliases[a.toLowerCase()] = off; });
     persist(); toast("Customer saved."); paintCustomers();
   };
   document.getElementById("clearCust").onclick = () => paintCustomers();
@@ -3836,10 +3938,13 @@ function paintCustomers() {
     document.getElementById("custEmail").value = p.email||"";
     document.getElementById("custAddress").value = p.address||"";
     document.getElementById("custLocs").value = (p.locations||[]).join("\n");
+    document.getElementById("custAliases").value = Object.entries(p.aliases || {}).map(([a, o]) => a + " = " + o).join("\n");
     document.getElementById("custAdded").value = p.addedOn||"";
     document.getElementById("custB2B").checked = (p.books||[]).includes("b2b");
     document.getElementById("custB2C").checked = (p.books||[]).includes("b2c");
   });
+  document.getElementById("moCust").onchange = paintOutletMerge;
+  const mu = document.getElementById("moUndo"); if (mu) mu.onclick = () => { if (!confirm("Undo the last outlet merge (" + state.outletUndo.keep + ")? Orders and invoices go back to their earlier outlet names.")) return; undoOutletMerge(); toast("Merge undone."); paintCustomers(); };
   document.getElementById("doMerge").onclick = () => {
     const keep = document.getElementById("mergeKeep").value;
     const drop = document.getElementById("mergeDrop").value;
@@ -5423,7 +5528,7 @@ let indentDraft = null;
 function indentFromData(d, customerId) {
   const party = partyOf(customerId), locs = party.locations || [];
   const branches = (d.branches || []).map(b => String(b).trim()).filter(Boolean);
-  const outletFor = b => { const k = b.toLowerCase(); return locs.find(l => l.toLowerCase() === k) || locs.find(l => l.toLowerCase().includes(k) || k.includes(l.toLowerCase())) || ""; };
+  const outletFor = b => resolveOutlet(party, b);
   return {
     customerId, deliveryDate: "", poNo: "", branches: branches.map(b => ({ name: b, outlet: outletFor(b) || b, isNew: !outletFor(b) })),
     items: (d.items || []).filter(it => it && it.name).map(it => { const name = canonProduct(it.name); return { raw: String(it.name), name, unit: unitOf(name), qty: Object.fromEntries(branches.map(b => [b, it.qty && it.qty[b] != null && NUM(it.qty[b]) ? String(NUM(it.qty[b])) : ""])) }; })
@@ -5490,12 +5595,22 @@ function confirmIndent(d) {
   const names = d.items.map(it => String(it.name || "").trim().toLowerCase()).filter(Boolean);
   if (new Set(names).size !== names.length) { alert("The same product appears twice. Combine them into one row."); return false; }
   const party = (state.parties || []).find(p => p.id === d.customerId); if (!party) { alert("Customer not found."); return false; }
+  /* outlets first: map to the official name, or ask before adding a new one; nothing is saved if the user backs out */
+  for (const b of d.branches) {
+    if (!d.items.some(it => NUM(it.qty[b.name]) > 0)) continue;
+    const typed = String(b.outlet || b.name).trim(), known = resolveOutlet(party, typed);
+    if (known) { b.outlet = known; continue; }
+    if (typed && !confirm("\"" + typed + "\" is not one of " + party.name + "'s outlets (" + ((party.locations || []).join(", ") || "none") + ").\n\nOK = add it as a new outlet.\nCancel = go back and choose an existing outlet in the Outlet box.")) return false;
+  }
+  d.branches.forEach(b => { if (!d.items.some(it => NUM(it.qty[b.name]) > 0)) return; const typed = String(b.outlet || b.name).trim(), off = addPartyLocation(party, typed); b.outlet = off; if (b.name && b.name !== off) learnAlias(party, b.name, off); });
   const made = [];
+  const seenOutlet = new Set();
   d.branches.forEach(b => {
-    const lines = d.items.filter(it => String(it.name || "").trim() && NUM(it.qty[b.name]) > 0).map(it => ({ id: uid(), name: String(it.name).trim(), qty: String(NUM(it.qty[b.name])), unit: it.unit === "pcs" ? "pcs" : "kg", packets: "", packetG: "", channel: "auto", rate: "" }));
+    const key0 = String(b.outlet || b.name).trim().toLowerCase(); if (seenOutlet.has(key0)) return; seenOutlet.add(key0);
+    const same = d.branches.filter(x => String(x.outlet || x.name).trim().toLowerCase() === key0), qtyOf = it => r2(same.reduce((t, x) => t + NUM(it.qty[x.name]), 0));
+    const lines = d.items.filter(it => String(it.name || "").trim() && qtyOf(it) > 0).map(it => ({ id: uid(), name: String(it.name).trim(), qty: String(qtyOf(it)), unit: it.unit === "pcs" ? "pcs" : "kg", packets: "", packetG: "", channel: "auto", rate: "" }));
     if (!lines.length) return;
     const outlet = String(b.outlet || b.name).trim();
-    if (outlet && !(party.locations || []).some(l => l.toLowerCase() === outlet.toLowerCase())) { party.locations = (party.locations || []).concat(outlet); if (!party.ship) party.ship = outlet; }
     const poNo = "IND-" + d.deliveryDate + "-" + outlet;
     const order = { id: uid(), poNo, date: today(), deliveryDate: d.deliveryDate, partyId: party.id, outlet, status: "open", note: "Indent upload", lines };
     const at = (state.orders || []).findIndex(x => x.partyId === party.id && x.poNo === poNo && x.deliveryDate === d.deliveryDate);

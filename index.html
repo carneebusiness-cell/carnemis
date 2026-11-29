@@ -3807,10 +3807,10 @@ function outletClusters(partyId) {
 }
 function mergeOutlets(partyId, keep, drops) {
   const p = state.parties.find(x => x.id === partyId); if (!p) return false;
-  const dropSet = new Set(drops.map(x => x.toLowerCase()).filter(x => x !== keep.toLowerCase()));
+  const dropSet = new Set(drops.map(x => String(x).trim()).filter(x => x && x !== String(keep).trim()));
   if (!dropSet.size) return false;
   const undo = { at: new Date().toISOString(), partyId, keep, drops: Array.from(dropSet), locations: (p.locations || []).slice(), aliases: Object.assign({}, p.aliases || {}), ship: p.ship || "", orders: [], invoices: [], lines: [] };
-  const hit = v => dropSet.has(String(v || "").trim().toLowerCase());
+  const hit = v => dropSet.has(String(v || "").trim());
   (state.orders || []).forEach(o => { if (o.partyId === partyId && hit(o.outlet)) { undo.orders.push({ id: o.id, outlet: o.outlet, poNo: o.poNo }); const old = o.outlet; o.outlet = keep; if (o.poNo && String(o.poNo).endsWith("-" + old)) o.poNo = String(o.poNo).slice(0, -old.length) + keep; } });
   const ids = new Set();
   (state.taxInvoices || []).forEach(i => { if (i.partyId === partyId && hit(i.ship)) { undo.invoices.push({ id: i.id, ship: i.ship }); i.ship = keep; ids.add(i.id); } });
@@ -3820,8 +3820,9 @@ function mergeOutlets(partyId, keep, drops) {
   })));
   p.locations = (p.locations || []).filter(l => !hit(l)); if (!p.locations.some(l => l.toLowerCase() === keep.toLowerCase())) p.locations.unshift(keep);
   if (hit(p.ship)) p.ship = keep;
-  p.aliases = p.aliases || {}; undo.drops.forEach(d => { const orig = undo.locations.concat(undo.orders.map(x => x.outlet), undo.invoices.map(x => x.ship), undo.lines.map(x => x.location)).find(x => String(x).toLowerCase() === d) || d; p.aliases[d] = keep; });
+  p.aliases = p.aliases || {}; undo.drops.forEach(d => { if (d.toLowerCase() !== keep.toLowerCase()) p.aliases[d.toLowerCase()] = keep; });
   Object.keys(p.aliases).forEach(k => { if (hit(p.aliases[k])) p.aliases[k] = keep; });
+  p.locations = Array.from(new Set(p.locations));
   state.outletUndo = undo; persist();
   return { orders: undo.orders.length, invoices: undo.invoices.length, lines: undo.lines.length };
 }
@@ -3842,7 +3843,7 @@ function paintOutletMerge() {
     return `<div style="border:1px solid var(--line);border-radius:10px;padding:8px;margin-top:8px;"><div class="hint">Looks like the same outlet. Choose the official name to keep:</div>${g.map(u => `<label style="display:flex;gap:8px;align-items:center;margin:4px 0;"><input type="radio" name="moKeep${gi}" value="${esc(u.name)}" style="width:auto" ${u === best ? "checked" : ""} /> <b>${esc(u.name)}</b> <span class="hint">${esc(cnt(u))}${u.official ? " · in outlet list" : ""}</span></label>`).join("")}<div class="actions"><button class="btn primary" data-mogroup="${gi}" type="button">Merge these ${g.length} into the chosen name</button></div></div>`; }).join("") : `<p class="note">No look-alike outlets found for this customer. Outlets: ${esc(all.map(u => u.name).join(", ") || "none")}.</p>`) +
     (all.length > 1 ? `<div class="sec" style="font-size:14px;">Merge two outlets by hand</div><div class="row" style="grid-template-columns:1fr 1fr auto;align-items:end;"><div><div class="lbl">Keep this name</div><select id="moKeepSel">${all.map(u => `<option>${esc(u.name)}</option>`).join("")}</select></div><div><div class="lbl">Merge this name into it</div><select id="moDropSel">${all.map(u => `<option>${esc(u.name)}</option>`).join("")}</select></div><div><button class="btn primary" id="moManual" type="button">Merge</button></div></div>` : "");
   const run = (keep, drops) => {
-    const p = partyOf(pid), usage = outletUsage(pid), sel = usage.filter(u => drops.some(d => d.toLowerCase() === u.name.toLowerCase()));
+    const p = partyOf(pid), usage = outletUsage(pid), sel = usage.filter(u => drops.includes(u.name) && u.name !== keep);
     const o = sel.reduce((a, u) => a + u.orders, 0), i = sel.reduce((a, u) => a + u.invoices, 0);
     if (!confirm("Merge " + drops.join(", ") + " into \"" + keep + "\" for " + p.name + "?\n\n" + o + " order(s) and " + i + " invoice(s) will show \"" + keep + "\". Amounts and quantities do not change. You can undo this right after.")) return;
     const r = mergeOutlets(pid, keep, drops); if (!r) { alert("Nothing to merge."); return; }

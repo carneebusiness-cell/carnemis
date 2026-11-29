@@ -4120,9 +4120,9 @@ function paintInvoice() {
     ${draft.partyId?"":`<p class="note">Select the customer first. The other columns stay locked until then.</p>`}
     <div class="row" style="grid-template-columns:1fr 1fr 1fr 1fr;margin-top:8px;">
       <div><div class="lbl">Ship to / store location</div><select id="inShip"></select></div>
-      <div><div class="lbl">Invoice no.</div><input id="inNo" value="${esc(draft.number)}" /></div>
-      <div><div class="lbl">Terms (days)</div><input id="inTerms" type="number" value="${draft.terms}" readonly /></div>
+      <div><div class="lbl">Invoice no.</div><input id="inNo" value="${esc(draft.number)}" placeholder="Enter invoice no." autocomplete="off" /></div>
       <div><div class="lbl">P.O. number</div><input id="inPo" value="${esc(draft.po||"")}" /></div>
+      <div><div class="lbl">Terms (days)</div><input id="inTerms" type="number" value="${draft.terms}" readonly /></div>
     </div>
     <div class="row" style="grid-template-columns:1fr 2fr;margin-top:8px;">
       <div><div class="lbl">Place of supply</div><input id="inPlace" value="${esc(draft.place||"")}" /></div>
@@ -4297,7 +4297,7 @@ function paintInvoice() {
     draft = blankInvoice();
     draft.channel = channel;
     draft.date = new Date().toISOString().slice(0,10);
-    draft.number = String(state.company.nextNo).padStart(6,"0");
+    draft.number = "";
     draft.signatory = state.company.signatory || "";
     if (channel === "b2c") draft.items = [{ name:"", hsn:"", packets:"", packetG:"", rate:"" }];
     state.invoiceSearchValue = "";
@@ -4319,7 +4319,7 @@ function paintInvoice() {
     clearInvoiceDraft();
     draft = blankInvoice();
     draft.channel = channel;
-    draft.number = String(state.company.nextNo).padStart(6,"0");
+    draft.number = "";
     if (channel === "b2c") draft.items = [{ name:"", hsn:"", packets:"", packetG:"", rate:"" }];
     paintInvoice();
   };
@@ -4329,7 +4329,7 @@ function paintInvoice() {
     const channel = draft.channel || "b2b";
     draft = blankInvoice();
     draft.channel = channel;
-    draft.number = String(state.company.nextNo).padStart(6,"0");
+    draft.number = "";
     if (channel === "b2c") draft.items = [{ name:"", hsn:"", packets:"", packetG:"", rate:"" }];
     paintInvoice();
     toast("Draft discarded.");
@@ -6002,7 +6002,7 @@ document.getElementById("toInvoice").onclick = () => {
   draft = blankInvoice();
   draft.channel = form.channel || "b2b";
   draft.date = form.date; draft.partyId = party.id; draft.terms = party.terms||7; draft.due = addDays(draft.date, draft.terms);
-  draft.number = String(state.company.nextNo).padStart(6,"0");
+  draft.number = "";
   draft.items = lines.map(i => form.channel==="b2c" ? { name: i.name, hsn: "", packets: i.packets, packetG: i.packetG, rate: i.rate } : { name: i.name+" carcass", hsn: "", qty: i.weight, unit: i.unit || "kg", rate: i.rate });
   r.purchases.filter(p => !p.costing && n(p.qty) && n(p.sell)).forEach(p => draft.items.push({ name: p.name, hsn: "", qty: p.qty, unit: "pcs", rate: p.sell }));
   document.querySelector('[data-tab="invoice"]').click();

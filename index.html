@@ -2102,16 +2102,18 @@ function paintProducts() {
   const termsBox = document.getElementById("rateTerms");
   if (termsBox) termsBox.oninput = () => { const p = partyOf(partyId); if (p && p.id) { p.terms = n(termsBox.value)||7; persist(); } };
   document.getElementById("productsCard").querySelectorAll("[data-rate]").forEach(el => {
-    el.oninput = el.onchange = () => {
+    const apply = () => {
       const row = state.customerRates[el.dataset.rate];
       row[el.dataset.k] = el.value;
       row.modified = new Date().toISOString().slice(0,10);
+      ratesDirty.add(row);
       if (row.channel === "b2c") {
         const g = n(row.listG) || 350;
         row.packetG = g;
         if (n(row.packetPrice)) row.rate = Math.round(n(row.packetPrice) * 1000 / g * 1000) / 1000;
       }
     };
+    el.oninput = apply; el.onchange = () => { apply(); persist(); };
   });
   document.getElementById("addRate").onclick = () => {
     if (!partyId) { alert("Select a customer first."); return; }
@@ -2123,7 +2125,11 @@ function paintProducts() {
     const p = partyOf(partyId);
     if (p && p.id && termsBox) p.terms = n(termsBox.value) || 7;
     state.customerRates = state.customerRates.filter(x => String(x.name||"").trim());
-    persist(); toast("Rates saved."); paintProducts();
+    const dirty = Array.from(ratesDirty).filter(r => state.customerRates.includes(r)); ratesDirty.clear();
+    const changed = dirty.length ? applyRateChanges(dirty) : 0;
+    persist(); toast("Rates saved." + (dirty.length ? " " + changed + " invoice line(s) now show the new prices." : ""));
+    if (document.getElementById("invoice") && !document.getElementById("invoice").classList.contains("hidden")) paintInvoice();
+    paintProducts();
   };
   document.getElementById("productsCard").querySelectorAll("[data-updaterate]").forEach(b => b.onclick = () => updateRateLine(Number(b.dataset.updaterate)));
   document.getElementById("productsCard").querySelectorAll("[data-delrate]").forEach(b => b.onclick = () => { state.customerRates.splice(Number(b.dataset.delrate),1); persist(); paintProducts(); });
@@ -2239,6 +2245,7 @@ function paintRates() { openTab("products"); return;
   };
 }
 
+const ratesDirty = new Set();
 function applyRateRow(it, def) {
   if (def.hsn != null) it.hsn = def.hsn;
   if (def.channel === "b2c") {
@@ -2248,40 +2255,43 @@ function applyRateRow(it, def) {
     if (def.rate !== "" && def.rate != null) it.rate = def.rate;
   }
 }
+function applyRateChanges(rows) {
+  let changed = 0; const todayStr = today(), savedHits = [];
+  rows.forEach(row => {
+    if (!row) return;
+    if (row.channel === "b2c") {
+      const g = n(row.listG) || 350; row.packetG = g;
+      if (n(row.packetPrice)) row.rate = Math.round(n(row.packetPrice) * 1000 / g * 1000) / 1000;
+    }
+    row.modified = todayStr;
+    if (typeof draft !== "undefined" && draft && (draft.channel||"b2b") === row.channel && (!draft.partyId || draft.partyId === row.partyId)) {
+      (draft.items||[]).forEach(it => { if (productNorm(it.name) === productNorm(row.name)) { applyRateRow(it, row); changed++; } });
+    }
+    const store = row.channel === "b2c" ? state.daysB2C : state.days;
+    Object.values(store||{}).forEach(day => (day.invoices||[]).forEach(line => {
+      const party = partyFromCustomer(line.name);
+      if (party && party.id === row.partyId && productNorm(line.product||line.name) === productNorm(row.name)) {
+        if (row.hsn != null) line.hsn = row.hsn;
+        if (row.rate !== "" && row.rate != null) line.rate = row.rate;
+        if (row.channel === "b2c") line.packetG = listWeightOf(row);
+        changed++;
+      }
+    }));
+    (state.taxInvoices||[]).filter(inv => (inv.channel||"b2b") === row.channel && inv.partyId === row.partyId && String(inv.date||"") >= todayStr && !(inv.receipts||[]).length && (inv.items||[]).some(it => productNorm(it.name) === productNorm(row.name))).forEach(inv => { let h = savedHits.find(x => x.inv === inv); if (!h) savedHits.push(h = { inv, rows: [] }); h.rows.push(row); });
+  });
+  if (savedHits.length && confirm("Also update the prices on " + savedHits.length + " saved invoice(s) dated today or later for this customer (" + savedHits.map(h => "#" + h.inv.number).join(", ") + ")? Invoices with payments received, and older invoices, are not changed.")) {
+    savedHits.forEach(h => (h.inv.items||[]).forEach(it => h.rows.forEach(row => { if (productNorm(it.name) === productNorm(row.name)) { applyRateRow(it, row); changed++; } })));
+  }
+  return changed;
+}
 function updateRateLine(i) {
   const row = state.customerRates[i];
   if (!row) return;
-  if (row.channel === "b2c") {
-    const g = n(row.listG) || 350;
-    row.packetG = g;
-    if (n(row.packetPrice)) row.rate = Math.round(n(row.packetPrice) * 1000 / g * 1000) / 1000;
-  }
-  row.modified = new Date().toISOString().slice(0,10);
-  let changed = 0;
-  if (typeof draft !== "undefined" && draft && (draft.channel||"b2b") === row.channel && (!draft.partyId || draft.partyId === row.partyId)) {
-    (draft.items||[]).forEach(it => {
-      if (productNorm(it.name) === productNorm(row.name)) { applyRateRow(it, row); changed++; }
-    });
-  }
-  /* saved invoices of this customer dated today or later (not yet received against) pick up the new price after confirmation */
-  const savedHits = (state.taxInvoices||[]).filter(inv => (inv.channel||"b2b") === row.channel && inv.partyId === row.partyId && String(inv.date||"") >= today() && !(inv.receipts||[]).length && (inv.items||[]).some(it => productNorm(it.name) === productNorm(row.name)));
-  if (savedHits.length && confirm("Also update the price of " + row.name + " on " + savedHits.length + " saved invoice(s) dated today or later for this customer (" + savedHits.map(i => "#" + i.number).join(", ") + ")? Invoices with payments received, and older invoices, are not changed.")) {
-    savedHits.forEach(inv => (inv.items||[]).forEach(it => { if (productNorm(it.name) === productNorm(row.name)) { applyRateRow(it, row); changed++; } }));
-  }
-  const store = row.channel === "b2c" ? state.daysB2C : state.days;
-  Object.values(store||{}).forEach(day => (day.invoices||[]).forEach(line => {
-    const party = partyFromCustomer(line.name);
-    if (party && party.id === row.partyId && productNorm(line.product||line.name) === productNorm(row.name)) {
-      if (row.hsn != null) line.hsn = row.hsn;
-      if (row.rate !== "" && row.rate != null) line.rate = row.rate;
-      if (row.channel === "b2c") line.packetG = listWeightOf(row);
-      changed++;
-    }
-  }));
+  const changed = applyRateChanges([row]); ratesDirty.delete(row);
   persist();
   if (document.getElementById("invoice") && !document.getElementById("invoice").classList.contains("hidden")) paintInvoice();
   toast(changed ? "Updated " + row.name + " on " + changed + " line(s)." : "Saved " + row.name + ". It will fill when this product is selected on an invoice.");
-  paintRates();
+  paintProducts();
 }
 function isCarcassLine(p) { return !!(p && (p.costing || /carc/i.test(p.name||""))); }
 function renderPurchases() {
@@ -5786,6 +5796,7 @@ function paintConversions(box) {
 
 window.openTab = function (tab) {
   try {
+    if (tab === "rates") tab = "products";
     if (tab && !allowed(tab)) return;
     if (tab === "b2b" || tab === "b2c") { state.uploadChannel = tab; }
     const navTab = (tab === "b2b" || tab === "b2c") ? "upload" : tab;

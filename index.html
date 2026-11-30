@@ -199,6 +199,7 @@
   .items th { background:#8b1e3f; color:#fff; border:1px solid #8b1e3f; padding:7px; }
   .items td { border:1px solid #e5e5e5; padding:7px; }
   .sign { text-align:center; margin-top:28px; }
+  .inv-split { display:flex; gap:16px; align-items:flex-start; margin-top:12px; } .inv-split > div:first-child { flex:1; min-width:0; } .inv-split > table.meta { width:260px; margin-top:0; flex:none; }
   .signbox { display:flex; justify-content:flex-end; gap:16px; margin-top:28px; align-items:flex-end; }
   .signbox .box { border:1px solid #ccc; width:190px; min-height:120px; padding:8px; text-align:center; box-sizing:border-box; }
   .signbox .sig { height:72px; display:flex; align-items:center; justify-content:center; overflow:hidden; }
@@ -217,6 +218,10 @@
     body.print-inv .print-page { box-sizing:border-box; width:210mm; height:296mm; padding:9mm 10mm; overflow:hidden; page-break-after:always; break-after:page; }
     body.print-inv .print-page:last-child { page-break-after:auto; break-after:auto; }
     body.print-inv .print-page .inv-sheet { border:none !important; box-shadow:none !important; padding:0 !important; margin:0 !important; }
+    body.print-inv .print-page table { display:table !important; overflow:visible !important; }
+    body.print-inv .print-page .signbox { flex-direction:row !important; justify-content:flex-end; }
+    body.print-inv .print-page .signbox .box { width:190px !important; }
+    body.print-inv .print-page .inv-top { flex-direction:row !important; }
     body.print-inv .copy-tag { text-align:right; font-size:11px; font-weight:700; margin:0 0 4px; letter-spacing:.04em; }
     body:not(.print-inv) header.app, body:not(.print-inv) .nav, body:not(.print-inv) .no-print { display:none !important; }
     html, body, .inv-sheet, .inv-sheet * {
@@ -4096,9 +4101,9 @@ function invoiceHTML(inv) {
       <tr><td>Invoice Date : ${esc(inv.date)}<br>Terms : ${esc(inv.terms)} Days<br>Due Date : ${esc(inv.due)}<br>P.O.# : ${esc(inv.po||"—")}</td><td></td></tr>
       <tr><td><b>Bill To</b><br>${esc(party.name)}<br>${party.gstin?"GSTIN "+esc(party.gstin):""}</td><td><b>Ship To</b><br>${esc(inv.ship||party.ship||party.name)}</td></tr></table>
     <table class="items"><thead><tr>${inv.channel==="b2c" ? `<th>#</th><th>Item & Description</th><th>HSN</th><th class="num">Packets</th><th class="num">Packet weight</th><th class="num">Selling price</th><th class="num">Amount</th>` : `<th>#</th><th>Item & Description</th><th>HSN</th><th class="num">Qty</th><th class="num">Rate</th><th class="num">Amount</th>`}</tr></thead><tbody>${rows}</tbody></table>
-    <div class="split" style="margin-top:12px;align-items:start;"><div><b>Total in words</b><br>Indian Rupee ${rupeesWords(total)} Only<br><br><b>Notes</b><br>${esc(inv.notes||"")}</div>
+    <div class="inv-split"><div><b>Total in words</b><br>Indian Rupee ${rupeesWords(total)} Only<br><br><b>Notes</b><br>${esc(inv.notes||"")}</div>
       <table class="meta"><tr><td>Sub Total</td><td class="num">${money(total)}</td></tr><tr><td>Total</td><td class="num">${money(total)}</td></tr><tr><td><b>Balance Due</b></td><td class="num"><b>${money(due)}</b></td></tr></table></div>
-    <div class="signbox"><div class="box"><div class="hint">For ${esc(c.name)}</div><div class="sig">${c.signature?`<img src="${c.signature}" alt="Signature" />`:""}</div><div class="nm">${esc(inv.signatory||c.signatory)}</div><div class="hint">Authorized Signature</div></div><div class="box">${invoiceQr(inv)}<div class="hint">Invoice QR</div></div></div>
+    <div class="signbox"><div class="box">${invoiceQr(inv)}<div class="hint">Invoice QR</div></div><div class="box"><div class="hint">For ${esc(c.name)}</div><div class="sig">${c.signature?`<img src="${c.signature}" alt="Signature" />`:""}</div><div class="nm">${esc(inv.signatory||c.signatory)}</div><div class="hint">Authorized Signature</div></div></div>
   </div>`;
 }
 function applySavedPacketG(inv) {

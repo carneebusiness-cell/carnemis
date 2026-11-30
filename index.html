@@ -210,9 +210,14 @@
   @media (max-width:900px) { .pie-row { grid-template-columns:1fr !important; } }
   .sign .nm { font-family:Fraunces,serif; font-size:18px; }
   @media print {
-    body.print-inv * { visibility:hidden; }
-    body.print-inv #printMount, body.print-inv #printMount * { visibility:visible; }
-    body.print-inv #printMount { position:absolute; left:0; top:0; width:100%; }
+    @page { size:A4; margin:0; }
+    html, body { height:auto !important; margin:0 !important; padding:0 !important; background:#fff !important; }
+    body.print-inv > *:not(#printMount) { display:none !important; }
+    body.print-inv #printMount { position:static !important; left:auto !important; top:auto !important; width:auto !important; }
+    body.print-inv .print-page { box-sizing:border-box; width:210mm; height:296mm; padding:9mm 10mm; overflow:hidden; page-break-after:always; break-after:page; }
+    body.print-inv .print-page:last-child { page-break-after:auto; break-after:auto; }
+    body.print-inv .print-page .inv-sheet { border:none !important; box-shadow:none !important; padding:0 !important; margin:0 !important; }
+    body.print-inv .copy-tag { text-align:right; font-size:11px; font-weight:700; margin:0 0 4px; letter-spacing:.04em; }
     body:not(.print-inv) header.app, body:not(.print-inv) .nav, body:not(.print-inv) .no-print { display:none !important; }
     html, body, .inv-sheet, .inv-sheet * {
       -webkit-print-color-adjust: exact !important;
@@ -4144,6 +4149,8 @@ function paintInvoice() {
     <div class="actions">
       <button class="btn primary" id="saveInv">Save invoice</button>
       <button class="btn ghost" id="printInv">Print / save PDF</button>
+      <label class="hint" style="display:inline-flex;gap:6px;align-items:center;">Copies <select id="printCopies" style="width:auto;padding:6px 8px;">${[1,2,3,4,5].map(c => `<option value="${c}" ${(state.printPrefs && state.printPrefs.copies) === c ? "selected" : ""}>${c}</option>`).join("")}</select></label>
+      <label class="hint" style="display:inline-flex;gap:6px;align-items:center;"><input type="checkbox" id="printLabel" style="width:auto;" ${state.printPrefs && state.printPrefs.tagged ? "checked" : ""} /> Mark Original / Duplicate / Triplicate</label>
       <button class="btn ghost" id="emailInv">Email customer</button>
       <button class="btn ghost" id="newInv">New invoice</button>
       <button class="btn ghost" id="discardDraft">Discard draft</button>
@@ -4309,10 +4316,17 @@ function paintInvoice() {
   document.getElementById("emailInv").onclick = e => { syncDraft(); emailInvoice(draft, e.currentTarget); };
   document.getElementById("printInv").onclick = () => {
     syncDraft();
-    document.getElementById("printMount").innerHTML = invoiceHTML(draft);
+    const mount = document.getElementById("printMount"), selC = document.getElementById("printCopies"), lab = document.getElementById("printLabel");
+    const copies = Math.max(1, Math.min(10, parseInt(selC && selC.value) || 1)), tagged = !!(lab && lab.checked);
+    state.printPrefs = { copies, tagged }; persist();
+    const names = ["Original for Recipient", "Duplicate for Transporter", "Triplicate for Supplier"], one = invoiceHTML(draft);
+    mount.innerHTML = Array.from({ length: copies }, (_, i) => `<div class="print-page"><div class="print-fit">${tagged ? `<div class="copy-tag">${names[i] || "Extra copy " + (i + 1)}</div>` : ""}${one}</div></div>`).join("");
+    /* measure at A4 width and shrink any invoice that is taller than one page */
+    mount.style.cssText = "position:absolute;left:-10000px;top:0;width:210mm;";
+    mount.querySelectorAll(".print-page").forEach(pg => { const fit = pg.firstElementChild; pg.style.cssText = "box-sizing:border-box;width:210mm;padding:9mm 10mm;height:auto;"; const h = fit.scrollHeight, max = 1040; pg.style.cssText = ""; if (h > max) fit.style.zoom = String(Math.max(0.4, max / h)); });
+    mount.style.cssText = "";
     document.body.classList.add("print-inv");
-    window.print();
-    document.body.classList.remove("print-inv");
+    try { window.print(); } finally { document.body.classList.remove("print-inv"); setTimeout(() => { mount.innerHTML = ""; }, 500); }
   };
   document.getElementById("newInv").onclick = () => {
     const channel = draft.channel || form.channel || "b2b";
